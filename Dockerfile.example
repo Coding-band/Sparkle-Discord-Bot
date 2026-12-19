@@ -1,0 +1,37 @@
+FROM node:20-bookworm-slim
+
+# 安裝 canvas、sqlite3 所需系統依賴與 agy CLI 執行環境
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    bash \
+    curl \
+    ca-certificates \
+    python3 \
+    build-essential \
+    libcairo2-dev \
+    libpango1.0-dev \
+    libjpeg-dev \
+    libgif-dev \
+    librsvg2-dev \
+    dbus-x11 \
+    libsecret-tools \
+    && rm -rf /var/lib/apt/lists/*
+
+# 內置安裝 Google Antigravity CLI (agy) 並確保位於全域 PATH
+RUN curl -fsSL https://antigravity.google/cli/install.sh | bash \
+    && if [ -x /root/.local/bin/agy ]; then ln -sf /root/.local/bin/agy /usr/local/bin/agy; fi \
+    && command -v agy
+ENV PATH="/root/.local/bin:${PATH}"
+
+WORKDIR /app
+
+# 安裝 Node.js 相依套件
+COPY package*.json ./
+RUN npm ci
+
+# 複製專案程式碼
+COPY . .
+
+# 確保資料與多帳戶掛載目錄存在
+RUN mkdir -p /app/db /app/logs /app/backups /app/agy-accounts
+
+CMD ["npm", "start"]
