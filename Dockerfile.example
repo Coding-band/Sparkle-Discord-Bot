@@ -14,6 +14,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     librsvg2-dev \
     dbus-x11 \
     libsecret-tools \
+    fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/*
 
 # 內置安裝 Google Antigravity CLI (agy) 並確保位於全域 PATH
@@ -31,7 +32,7 @@ RUN npm ci
 # 複製專案程式碼
 COPY . .
 
-# 確保資料與多帳戶掛載目錄存在
-RUN mkdir -p /app/db /app/logs /app/backups /app/agy-accounts
+# 確保資料與持久化登入狀態目錄存在
+RUN mkdir -p /app/db /app/logs /app/backups /app/agy-accounts /app/agy-state/config /app/agy-state/data
 
 CMD ["npm", "start"]

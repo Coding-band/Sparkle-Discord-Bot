@@ -4,12 +4,14 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import {
   ActionRowBuilder,
+  AttachmentBuilder,
   ButtonBuilder,
   ButtonStyle,
   Client,
   EmbedBuilder,
   TextChannel,
 } from 'discord.js';
+import { renderGeminiDashboardPng } from './geminiCard';
 import { ColorConst } from './constants/constants';
 import {
   getDueGeminiDmSubscriptions,
@@ -27,7 +29,16 @@ export interface GeminiModelUsage {
   model: string;
   tokens: number;
   remainingPercent?: number;
+  costUsd?: number;
   resetAt?: string;
+}
+
+export interface GeminiQuotaBucket {
+  label: string;
+  usedPercent: number;
+  resetText?: string;
+  tokens?: number;
+  costUsd?: number;
 }
 
 export interface GeminiAccountUsage {
@@ -46,6 +57,13 @@ export interface GeminiUsageReport {
   updatedAt: string;
   totalTokens: number;
   overallRemainingPercent?: number;
+  estimatedCostUsd?: number;
+  cacheHitRate?: number;
+  inputTokens?: number;
+  cachedTokens?: number;
+  outputTokens?: number;
+  callCount?: number;
+  quotaBuckets?: GeminiQuotaBucket[];
   models: GeminiModelUsage[];
   accounts: GeminiAccountUsage[];
 }
@@ -142,7 +160,19 @@ async function fetchFromAgyCli(): Promise<GeminiUsageReport> {
       accounts.push(parseAgyAccountJson(raw, '預設 Google 帳戶'));
     }
 
-    return normalizeUsagePayload({ accounts }, 'agy');
+    return normalizeUsagePayload({
+      accounts,
+      quotaBuckets: accounts[0]?.models?.map((m) => ({
+        label: m.model,
+        usedPercent:
+          typeof m.remainingPercent === 'number'
+            ? Math.max(0, 100 - m.remainingPercent)
+            : 0,
+        resetText: m.resetAt || '依方案週期重設',
+        tokens: m.tokens,
+        costUsd: m.costUsd,
+      })),
+    }, 'agy');
   } catch (err: any) {
     return {
       ok: false,
@@ -224,6 +254,19 @@ function normalizeUsagePayload(raw: any, source: 'api' | 'file' | 'agy'): Gemini
       typeof raw?.overallRemainingPercent === 'number'
         ? raw.overallRemainingPercent
         : undefined,
+    estimatedCostUsd:
+      typeof raw?.estimatedCostUsd === 'number' ? raw.estimatedCostUsd : undefined,
+    cacheHitRate:
+      typeof raw?.cacheHitRate === 'number' ? raw.cacheHitRate : undefined,
+    inputTokens:
+      typeof raw?.inputTokens === 'number' ? raw.inputTokens : undefined,
+    cachedTokens:
+      typeof raw?.cachedTokens === 'number' ? raw.cachedTokens : undefined,
+    outputTokens:
+      typeof raw?.outputTokens === 'number' ? raw.outputTokens : undefined,
+    callCount:
+      typeof raw?.callCount === 'number' ? raw.callCount : undefined,
+    quotaBuckets: Array.isArray(raw?.quotaBuckets) ? raw.quotaBuckets : undefined,
     models,
     accounts,
   };
@@ -489,27 +532,33 @@ export function getNowInTimezone(timeZone: string = process.env.TZ || 'Asia/Taip
   };
 }
 
-/** 發送 Gemini 用量通知到指定伺服器頻道（含私訊訂閱按鈕） */
+/** 建立儀表板 PNG 附件 */
+export function buildGeminiUsageAttachment(report: GeminiUsageReport): AttachmentBuilder {
+  const pngBuffer = renderGeminiDashboardPng(report);
+  return new AttachmentBuilder(pngBuffer, { name: 'gemini-usage.png' });
+}
+
+/** 發送 Gemini 用量通知到指定伺服器頻道（Canvas 圖片卡片 + 私訊訂閱按鈕） */
 export async function sendGeminiUsageToChannel(
   channel: TextChannel,
   report?: GeminiUsageReport
 ): Promise<void> {
   const usageReport = report ?? (await fetchGeminiUsageReport());
-  const embed = buildGeminiUsageEmbed(usageReport);
+  const attachment = buildGeminiUsageAttachment(usageReport);
   const row = buildSubscribeActionRow();
-  await channel.send({ embeds: [embed], components: [row] });
+  await channel.send({ files: [attachment], components: [row] });
 }
 
-/** 發送 Gemini 用量通知給指定使用者的私訊 */
+/** 發送 Gemini 用量通知給指定使用者的私訊（Canvas 圖片卡片） */
 export async function sendGeminiUsageToUser(
   client: Client,
   userId: string,
   report?: GeminiUsageReport
 ): Promise<void> {
   const usageReport = report ?? (await fetchGeminiUsageReport());
-  const embed = buildGeminiUsageEmbed(usageReport);
+  const attachment = buildGeminiUsageAttachment(usageReport);
   const user = await client.users.fetch(userId);
-  await user.send({ embeds: [embed] });
+  await user.send({ files: [attachment] });
 }
 
 /** 每分鐘由排程器呼叫，檢查是否有到點且今日尚未發送的伺服器或私訊訂閱 */

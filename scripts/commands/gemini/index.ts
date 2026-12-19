@@ -14,7 +14,7 @@ import {
 } from '../../database';
 import {
   GEMINI_BUTTON_IDS,
-  buildGeminiUsageEmbed,
+  buildGeminiUsageAttachment,
   buildSubscribeActionRow,
   fetchGeminiUsageReport,
   sendGeminiUsageToChannel,
@@ -305,9 +305,9 @@ export async function handleGeminiQueryCommand(
 
   try {
     const report = await fetchGeminiUsageReport();
-    const embed = buildGeminiUsageEmbed(report);
+    const attachment = buildGeminiUsageAttachment(report);
     const row = buildSubscribeActionRow();
-    await interaction.editReply({ embeds: [embed], components: [row] });
+    await interaction.editReply({ files: [attachment], components: [row] });
   } catch (err: any) {
     await interaction.editReply({
       content: `查詢 Gemini 額度時發生錯誤：${err?.message || String(err)}`,
