@@ -136,3 +136,5 @@ ecosystem.config.js
 
 docker-compose.yml
 Dockerfile
+/agy-data/antigravity-cli
+/agy-data
