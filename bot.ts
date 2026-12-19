@@ -9,6 +9,7 @@ import { autoBanSpammer } from './scripts/automod';
 import { restoreMissionCollectors } from './scripts/event/eventBuilder';
 import { greetingsReward } from './scripts/greetings';
 import { handleLLMReply } from './scripts/llmReply';
+import { handleGeminiButtonInteraction } from './scripts/commands/gemini';
 
 // 啟動與初始化資料庫
 initDatabase();
@@ -57,6 +58,18 @@ client.once(Events.ClientReady, async (readyClient) => {
 });
 
 client.on(Events.InteractionCreate, async interaction => {
+	if (interaction.isButton()) {
+		try {
+			await handleGeminiButtonInteraction(interaction);
+		} catch (error) {
+			console.error('處理按鈕互動發生錯誤:', error);
+			if (!interaction.replied && !interaction.deferred) {
+				await interaction.reply({ content: '處理按鈕互動時發生錯誤，請稍後再試。', ephemeral: true });
+			}
+		}
+		return;
+	}
+
 	if (!interaction.isChatInputCommand()) return;
 	const command = (interaction.client as any).commands.get(interaction.commandName);
 

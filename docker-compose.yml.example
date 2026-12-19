@@ -21,6 +21,13 @@ services:
 
       - OLLAMA_URL=http://host.docker.internal:11434
       - OLLAMA_MODEL=gemma4:e2b
+      # 預設使用容器內置的 agy CLI 查詢各 Google 帳戶 Gemini 額度
+      - GEMINI_USE_AGY_CLI=true
+      - GEMINI_AGY_ACCOUNTS_DIR=/app/agy-accounts
+      # 若改用外部 API 或 JSON 檔，可取消下方註解並設定：
+      # - GEMINI_USAGE_API_URL=http://host.docker.internal:8787/usage
+      # - GEMINI_USAGE_API_TOKEN=your_usage_api_token_here
+      # - GEMINI_USAGE_JSON_PATH=/app/db/gemini_usage.json
       - LocalBackupDir=/app/backups/main
       - ExternalBackupDir=/app/backups/sub
 
@@ -30,4 +37,6 @@ services:
       - ./logs:/app/logs
       - ./backups:/app/backups/main
       - /path/to/real/folder:/app/backups/sub
+      - ./agy-data:/root/.gemini
+      - ./agy-accounts:/app/agy-accounts
     restart: always

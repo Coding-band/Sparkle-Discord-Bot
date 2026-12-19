@@ -46,6 +46,31 @@ export function initDatabase() {
                 timestamp INTEGER NOT NULL
             )
         `);
+
+        // Gemini 每日通知：伺服器頻道訂閱設定
+        db.run(`
+            CREATE TABLE IF NOT EXISTS gemini_guild_subscriptions (
+                guild_id TEXT PRIMARY KEY,
+                channel_id TEXT NOT NULL,
+                notify_hour INTEGER NOT NULL DEFAULT 9,
+                notify_minute INTEGER NOT NULL DEFAULT 0,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                last_sent_date TEXT,
+                updated_at INTEGER NOT NULL
+            )
+        `);
+
+        // Gemini 每日通知：個人私訊 (DM) 訂閱設定
+        db.run(`
+            CREATE TABLE IF NOT EXISTS gemini_dm_subscriptions (
+                user_id TEXT PRIMARY KEY,
+                notify_hour INTEGER NOT NULL DEFAULT 9,
+                notify_minute INTEGER NOT NULL DEFAULT 0,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                last_sent_date TEXT,
+                updated_at INTEGER NOT NULL
+            )
+        `);
     });
 }
 
@@ -285,4 +310,165 @@ export async function checkAndUpdateGreetingMs(userId: string, guildId: string) 
         db.run(`UPDATE server_${guildId}_data SET last_greeting_timestamp = ? WHERE user_id = ?`, [currTimestamp, userId]);
         return true; // 更新成功，可以給予獎勵
     }
+}
+
+export interface GeminiGuildSubscription {
+    guild_id: string;
+    channel_id: string;
+    notify_hour: number;
+    notify_minute: number;
+    enabled: number;
+    last_sent_date: string | null;
+    updated_at: number;
+}
+
+export interface GeminiDmSubscription {
+    user_id: string;
+    notify_hour: number;
+    notify_minute: number;
+    enabled: number;
+    last_sent_date: string | null;
+    updated_at: number;
+}
+
+/** 設定或更新伺服器的 Gemini 每日通知頻道與時間 */
+export function upsertGeminiGuildSubscription(
+    guildId: string,
+    channelId: string,
+    notifyHour: number,
+    notifyMinute: number,
+    enabled: boolean = true
+): Promise<void> {
+    return new Promise((resolve, reject) => {
+        const now = Date.now();
+        db.run(
+            `INSERT INTO gemini_guild_subscriptions (guild_id, channel_id, notify_hour, notify_minute, enabled, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(guild_id) DO UPDATE SET
+               channel_id = excluded.channel_id,
+               notify_hour = excluded.notify_hour,
+               notify_minute = excluded.notify_minute,
+               enabled = excluded.enabled,
+               updated_at = excluded.updated_at`,
+            [guildId, channelId, notifyHour, notifyMinute, enabled ? 1 : 0, now],
+            (err) => {
+                if (err) reject(err);
+                else resolve();
+            }
+        );
+    });
+}
+
+/** 取得單一伺服器的 Gemini 通知設定 */
+export function getGeminiGuildSubscription(guildId: string): Promise<GeminiGuildSubscription | null> {
+    return new Promise((resolve, reject) => {
+        db.get(
+            `SELECT * FROM gemini_guild_subscriptions WHERE guild_id = ?`,
+            [guildId],
+            (err, row: GeminiGuildSubscription | undefined) => {
+                if (err) reject(err);
+                else resolve(row || null);
+            }
+        );
+    });
+}
+
+/** 取得符合指定時間且尚未在今日發送的伺服器訂閱清單 */
+export function getDueGeminiGuildSubscriptions(hour: number, minute: number, dateStr: string): Promise<GeminiGuildSubscription[]> {
+    return new Promise((resolve, reject) => {
+        db.all(
+            `SELECT * FROM gemini_guild_subscriptions
+             WHERE enabled = 1 AND notify_hour = ? AND notify_minute = ?
+               AND (last_sent_date IS NULL OR last_sent_date != ?)`,
+            [hour, minute, dateStr],
+            (err, rows: GeminiGuildSubscription[] | undefined) => {
+                if (err) reject(err);
+                else resolve(rows || []);
+            }
+        );
+    });
+}
+
+/** 標記伺服器今日已發送 */
+export function markGeminiGuildSent(guildId: string, dateStr: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+        db.run(
+            `UPDATE gemini_guild_subscriptions SET last_sent_date = ? WHERE guild_id = ?`,
+            [dateStr, guildId],
+            (err) => {
+                if (err) reject(err);
+                else resolve();
+            }
+        );
+    });
+}
+
+/** 設定或更新使用者的 Gemini 每日私訊訂閱 */
+export function upsertGeminiDmSubscription(
+    userId: string,
+    notifyHour: number,
+    notifyMinute: number,
+    enabled: boolean = true
+): Promise<void> {
+    return new Promise((resolve, reject) => {
+        const now = Date.now();
+        db.run(
+            `INSERT INTO gemini_dm_subscriptions (user_id, notify_hour, notify_minute, enabled, updated_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(user_id) DO UPDATE SET
+               notify_hour = excluded.notify_hour,
+               notify_minute = excluded.notify_minute,
+               enabled = excluded.enabled,
+               updated_at = excluded.updated_at`,
+            [userId, notifyHour, notifyMinute, enabled ? 1 : 0, now],
+            (err) => {
+                if (err) reject(err);
+                else resolve();
+            }
+        );
+    });
+}
+
+/** 取得單一使用者的 Gemini 私訊訂閱設定 */
+export function getGeminiDmSubscription(userId: string): Promise<GeminiDmSubscription | null> {
+    return new Promise((resolve, reject) => {
+        db.get(
+            `SELECT * FROM gemini_dm_subscriptions WHERE user_id = ?`,
+            [userId],
+            (err, row: GeminiDmSubscription | undefined) => {
+                if (err) reject(err);
+                else resolve(row || null);
+            }
+        );
+    });
+}
+
+/** 取得符合指定時間且尚未在今日發送的私訊訂閱者 */
+export function getDueGeminiDmSubscriptions(hour: number, minute: number, dateStr: string): Promise<GeminiDmSubscription[]> {
+    return new Promise((resolve, reject) => {
+        db.all(
+            `SELECT * FROM gemini_dm_subscriptions
+             WHERE enabled = 1 AND notify_hour = ? AND notify_minute = ?
+               AND (last_sent_date IS NULL OR last_sent_date != ?)`,
+            [hour, minute, dateStr],
+            (err, rows: GeminiDmSubscription[] | undefined) => {
+                if (err) reject(err);
+                else resolve(rows || []);
+            }
+        );
+    });
+}
+
+/** 標記使用者私訊今日已發送 */
+export function markGeminiDmSent(userId: string, dateStr: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+        db.run(
+            `UPDATE gemini_dm_subscriptions SET last_sent_date = ? WHERE user_id = ?`,
+            [dateStr, userId],
+            (err) => {
+                if (err) reject(err);
+                else resolve();
+            }
+        );
+    });
 }
