@@ -14,6 +14,9 @@ import {
 } from '../../database';
 import {
   GEMINI_BUTTON_IDS,
+  buildGeminiUsageEmbed,
+  buildSubscribeActionRow,
+  fetchGeminiUsageReport,
   sendGeminiUsageToChannel,
 } from '../../geminiUsage';
 
@@ -294,8 +297,27 @@ export async function handleGeminiButtonInteraction(
   return false;
 }
 
+export async function handleGeminiQueryCommand(
+  interaction: ChatInputCommandInteraction
+): Promise<void> {
+  const isPublic = interaction.options.getBoolean('公開') ?? false;
+  await interaction.deferReply({ ephemeral: !isPublic });
+
+  try {
+    const report = await fetchGeminiUsageReport();
+    const embed = buildGeminiUsageEmbed(report);
+    const row = buildSubscribeActionRow();
+    await interaction.editReply({ embeds: [embed], components: [row] });
+  } catch (err: any) {
+    await interaction.editReply({
+      content: `查詢 Gemini 額度時發生錯誤：${err?.message || String(err)}`,
+    });
+  }
+}
+
 export default {
   handleGeminiConfigCommand,
   handleGeminiSubscribeCommand,
+  handleGeminiQueryCommand,
   handleGeminiButtonInteraction,
 };

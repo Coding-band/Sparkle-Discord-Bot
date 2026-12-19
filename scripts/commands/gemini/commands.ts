@@ -107,4 +107,22 @@ const geminiSubscribeCommand = {
   },
 };
 
-export default [geminiConfigCommand, geminiSubscribeCommand];
+const geminiQueryCommand = {
+  data: new SlashCommandBuilder()
+    .setName('gemini查詢')
+    .setDescription('即時查詢目前 Gemini 使用額度、模型比例與 Token 消耗')
+    .addBooleanOption((opt) =>
+      opt
+        .setName('公開')
+        .setDescription('是否公開顯示在頻道中（預設為僅自己可見）')
+        .setRequired(false)
+    ),
+
+  async execute(interaction: ChatInputCommandInteraction) {
+    const mod = await import('./index');
+    const { handleGeminiQueryCommand } = (mod && (mod.default ?? mod)) || mod;
+    await handleGeminiQueryCommand(interaction);
+  },
+};
+
+export default [geminiConfigCommand, geminiSubscribeCommand, geminiQueryCommand];
