@@ -71,6 +71,18 @@ export function initDatabase() {
                 updated_at INTEGER NOT NULL
             )
         `);
+
+        // Gemini 額度快照歷史紀錄（用於繪製過去 24 小時趨勢圖）
+        db.run(`
+            CREATE TABLE IF NOT EXISTS gemini_usage_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp INTEGER NOT NULL,
+                gemini_5h_used REAL,
+                gemini_weekly_used REAL,
+                tp_5h_used REAL,
+                tp_weekly_used REAL
+            )
+        `);
     });
 }
 
@@ -468,6 +480,53 @@ export function markGeminiDmSent(userId: string, dateStr: string): Promise<void>
             (err) => {
                 if (err) reject(err);
                 else resolve();
+            }
+        );
+    });
+}
+
+export interface GeminiUsageSnapshot {
+    timestamp: number;
+    gemini_5h_used: number | null;
+    gemini_weekly_used: number | null;
+    tp_5h_used: number | null;
+    tp_weekly_used: number | null;
+}
+
+/** 寫入一筆 Gemini 額度使用率快照 */
+export function saveGeminiUsageSnapshot(snapshot: GeminiUsageSnapshot): Promise<void> {
+    return new Promise((resolve, reject) => {
+        db.run(
+            `INSERT INTO gemini_usage_history (timestamp, gemini_5h_used, gemini_weekly_used, tp_5h_used, tp_weekly_used)
+             VALUES (?, ?, ?, ?, ?)`,
+            [
+                snapshot.timestamp,
+                snapshot.gemini_5h_used,
+                snapshot.gemini_weekly_used,
+                snapshot.tp_5h_used,
+                snapshot.tp_weekly_used,
+            ],
+            (err) => {
+                if (err) reject(err);
+                else resolve();
+            }
+        );
+    });
+}
+
+/** 取得過去 24 小時的額度快照紀錄 */
+export function getGeminiUsageHistory24h(): Promise<GeminiUsageSnapshot[]> {
+    return new Promise((resolve, reject) => {
+        const since = Date.now() - 24 * 60 * 60 * 1000;
+        db.all(
+            `SELECT timestamp, gemini_5h_used, gemini_weekly_used, tp_5h_used, tp_weekly_used
+             FROM gemini_usage_history
+             WHERE timestamp >= ?
+             ORDER BY timestamp ASC`,
+            [since],
+            (err, rows: GeminiUsageSnapshot[] | undefined) => {
+                if (err) reject(err);
+                else resolve(rows || []);
             }
         );
     });

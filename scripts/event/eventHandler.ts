@@ -3,7 +3,7 @@ import { Client } from 'discord.js';
 import cron from 'node-cron';
 import { sendDailyMissions, sendLimitTimeMissions } from './events';
 import { startBackup, getRecentMissionMessages } from '../database';
-import { dispatchScheduledGeminiUsage } from '../geminiUsage';
+import { dispatchScheduledGeminiUsage, fetchGeminiUsageReport } from '../geminiUsage';
 
 /**
  # ┌────────────── second (optional)
@@ -46,6 +46,15 @@ export default async function EventHandlersInit(client: Client) {
   cron.schedule('0 * * * * *', () => {
     dispatchScheduledGeminiUsage(client).catch((err) => {
       console.error('排程檢查 Gemini 每日通知發生錯誤:', err);
+    });
+  }, {
+    scheduled: true
+  });
+
+  // 每小時自動採樣 Gemini 額度快照，供過去 24 小時趨勢圖使用
+  cron.schedule('0 0 * * * *', () => {
+    fetchGeminiUsageReport().catch((err) => {
+      console.error('每小時採樣 Gemini 額度快照失敗:', err);
     });
   }, {
     scheduled: true

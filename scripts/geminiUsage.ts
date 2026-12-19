@@ -14,10 +14,13 @@ import {
 import { renderGeminiDashboardPng } from './geminiCard';
 import { ColorConst } from './constants/constants';
 import {
+  GeminiUsageSnapshot,
   getDueGeminiDmSubscriptions,
   getDueGeminiGuildSubscriptions,
+  getGeminiUsageHistory24h,
   markGeminiDmSent,
   markGeminiGuildSent,
+  saveGeminiUsageSnapshot,
 } from './database';
 
 export const GEMINI_BUTTON_IDS = {
@@ -34,7 +37,9 @@ export interface GeminiModelUsage {
 }
 
 export interface GeminiQuotaBucket {
+  id?: string;
   label: string;
+  groupKey?: 'gemini' | '3p' | 'other';
   usedPercent: number;
   resetText?: string;
   tokens?: number;
@@ -64,6 +69,7 @@ export interface GeminiUsageReport {
   outputTokens?: number;
   callCount?: number;
   quotaBuckets?: GeminiQuotaBucket[];
+  history24h?: GeminiUsageSnapshot[];
   models: GeminiModelUsage[];
   accounts: GeminiAccountUsage[];
 }
@@ -72,17 +78,68 @@ const execFileAsync = promisify(execFile);
 
 function formatResetCountdown(resetTime?: string): string {
   if (!resetTime) return '依方案週期重設';
-  const target = new Date(resetTime).getTime();
+  const targetDate = new Date(resetTime);
+  const target = targetDate.getTime();
   if (Number.isNaN(target) || target <= 0) return '尚未開始計算';
+
+  const tz = process.env.TZ || 'Asia/Taipei';
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(targetDate);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value || '00';
+  const datePart = `${get('year')}/${get('month')}/${get('day')} - ${get('hour')}:${get('minute')}`;
+
   const diffMs = target - Date.now();
-  if (diffMs <= 0) return '尚未開始計算';
+  if (diffMs <= 0) return `${datePart} 【即將重置】`;
+
   const totalMins = Math.floor(diffMs / 60000);
-  const days = Math.floor(totalMins / (60 * 24));
-  const hours = Math.floor((totalMins % (60 * 24)) / 60);
+  const totalHours = Math.floor(totalMins / 60);
   const mins = totalMins % 60;
-  if (days > 0) return `${days}天 ${hours}小時後重設`;
-  if (hours > 0) return `${hours}小時 ${mins}分後重設`;
-  return `${mins}分後重設`;
+  const hh = String(totalHours).padStart(2, '0');
+  const mm = String(mins).padStart(2, '0');
+  return `${datePart} 【剩餘 ${hh}小時${mm}分重置】`;
+}
+
+function formatBucketLabel(bucketId?: string, groupDescription?: string): {
+  label: string;
+  groupKey: 'gemini' | '3p' | 'other';
+  shortModels: string;
+} {
+  const id = (bucketId || '').toLowerCase();
+  const cleanDesc = (groupDescription || '')
+    .replace(/^Models within this group:\s*/i, '')
+    .trim();
+
+  if (id === 'gemini-5h') {
+    return { label: '5h (Gemini)', groupKey: 'gemini', shortModels: cleanDesc || 'Gemini 系列' };
+  }
+  if (id === 'gemini-weekly') {
+    return { label: '週限 (Gemini)', groupKey: 'gemini', shortModels: cleanDesc || 'Gemini 系列' };
+  }
+  if (id === '3p-5h') {
+    return { label: '5h (Claude & 3P)', groupKey: '3p', shortModels: cleanDesc || 'Claude / 第三方模型' };
+  }
+  if (id === '3p-weekly') {
+    return { label: '週限 (Claude & 3P)', groupKey: '3p', shortModels: cleanDesc || 'Claude / 第三方模型' };
+  }
+
+  const groupKey: 'gemini' | '3p' | 'other' = id.includes('gemini')
+    ? 'gemini'
+    : id.includes('3p') || id.includes('claude')
+      ? '3p'
+      : 'other';
+
+  return {
+    label: bucketId || '額度',
+    groupKey,
+    shortModels: cleanDesc || '未知模型',
+  };
 }
 
 function parseAgyAccountJson(
@@ -95,7 +152,8 @@ function parseAgyAccountJson(
 
   if (Array.isArray(data?.groups)) {
     for (const group of data.groups) {
-      const groupName = String(group.description || group.id || 'Gemini');
+      const rawDesc = String(group.description || group.id || 'Gemini');
+      const cleanDesc = rawDesc.replace(/^Models within this group:\s*/i, '').trim();
       const buckets: any[] = Array.isArray(group.buckets) ? group.buckets : [];
 
       for (const b of buckets) {
@@ -109,10 +167,12 @@ function parseAgyAccountJson(
                 : 1;
         const clampedFrac = Math.max(0, Math.min(1, frac));
         const usedPercent = (1 - clampedFrac) * 100;
-        const bucketLabel = b.id ? `${b.id} (${groupName})` : groupName;
+        const mapped = formatBucketLabel(b.id, rawDesc);
 
         quotaBuckets.push({
-          label: bucketLabel,
+          id: b.id ? String(b.id) : undefined,
+          label: mapped.label,
+          groupKey: mapped.groupKey,
           usedPercent,
           resetText: formatResetCountdown(b.reset_time || b.resetTime),
           tokens: typeof b.tokens === 'number' ? b.tokens : undefined,
@@ -120,7 +180,6 @@ function parseAgyAccountJson(
         });
       }
 
-      // 同時記錄群組剩餘比例供參考
       if (buckets.length > 0) {
         const minFrac = Math.min(
           ...buckets.map((b: any) =>
@@ -132,7 +191,7 @@ function parseAgyAccountJson(
           )
         );
         models.push({
-          model: groupName,
+          model: cleanDesc || String(group.id || 'Gemini'),
           tokens: Number(group.tokens || 0),
           remainingPercent: Math.max(0, Math.min(100, minFrac * 100)),
         });
@@ -242,8 +301,26 @@ async function fetchFromAgyCli(): Promise<GeminiUsageReport> {
       allQuotaBuckets.push(...parsed.quotaBuckets);
     }
 
+    // 儲存快照至 SQLite 供過去 24 小時趨勢圖使用
+    const findUsed = (id: string) =>
+      allQuotaBuckets.find((b) => b.id?.toLowerCase() === id)?.usedPercent ?? null;
+    try {
+      await saveGeminiUsageSnapshot({
+        timestamp: Date.now(),
+        gemini_5h_used: findUsed('gemini-5h'),
+        gemini_weekly_used: findUsed('gemini-weekly'),
+        tp_5h_used: findUsed('3p-5h'),
+        tp_weekly_used: findUsed('3p-weekly'),
+      });
+    } catch (snapErr) {
+      console.error('[GeminiUsage] 儲存歷史快照失敗:', snapErr);
+    }
+
+    const history24h = await getGeminiUsageHistory24h().catch(() => []);
+
     return normalizeUsagePayload({
       accounts,
+      history24h,
       quotaBuckets:
         allQuotaBuckets.length > 0
           ? allQuotaBuckets
@@ -352,6 +429,7 @@ function normalizeUsagePayload(raw: any, source: 'api' | 'file' | 'agy'): Gemini
     callCount:
       typeof raw?.callCount === 'number' ? raw.callCount : undefined,
     quotaBuckets: Array.isArray(raw?.quotaBuckets) ? raw.quotaBuckets : undefined,
+    history24h: Array.isArray(raw?.history24h) ? raw.history24h : undefined,
     models,
     accounts,
   };
