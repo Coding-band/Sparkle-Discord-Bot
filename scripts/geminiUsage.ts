@@ -70,52 +70,123 @@ export interface GeminiUsageReport {
 
 const execFileAsync = promisify(execFile);
 
-function parseAgyAccountJson(raw: any, fallbackName: string): GeminiAccountUsage {
-  const rawModels: any[] =
-    raw?.models || raw?.quotas || raw?.limits || raw?.buckets || [];
+function formatResetCountdown(resetTime?: string): string {
+  if (!resetTime) return '依方案週期重設';
+  const target = new Date(resetTime).getTime();
+  if (Number.isNaN(target) || target <= 0) return '尚未開始計算';
+  const diffMs = target - Date.now();
+  if (diffMs <= 0) return '尚未開始計算';
+  const totalMins = Math.floor(diffMs / 60000);
+  const days = Math.floor(totalMins / (60 * 24));
+  const hours = Math.floor((totalMins % (60 * 24)) / 60);
+  const mins = totalMins % 60;
+  if (days > 0) return `${days}天 ${hours}小時後重設`;
+  if (hours > 0) return `${hours}小時 ${mins}分後重設`;
+  return `${mins}分後重設`;
+}
 
-  const models: GeminiModelUsage[] = Array.isArray(rawModels)
-    ? rawModels.map((m: any) => ({
-        model: String(m.model || m.name || m.id || 'unknown'),
-        tokens: Number(m.tokens || m.tokensUsed || m.usedTokens || 0),
-        remainingPercent:
-          typeof m.remainingPercent === 'number'
-            ? m.remainingPercent
-            : typeof m.remaining === 'number'
-              ? m.remaining
-              : typeof m.percentage === 'number'
-                ? m.percentage
-                : undefined,
-        resetAt: m.resetAt || m.resetTime ? String(m.resetAt || m.resetTime) : undefined,
-      }))
-    : [];
+function parseAgyAccountJson(
+  raw: any,
+  fallbackName: string
+): { account: GeminiAccountUsage; quotaBuckets: GeminiQuotaBucket[] } {
+  const data = raw?.command?.data ?? raw?.data ?? raw;
+  const quotaBuckets: GeminiQuotaBucket[] = [];
+  const models: GeminiModelUsage[] = [];
+
+  if (Array.isArray(data?.groups)) {
+    for (const group of data.groups) {
+      const groupName = String(group.description || group.id || 'Gemini');
+      const buckets: any[] = Array.isArray(group.buckets) ? group.buckets : [];
+
+      for (const b of buckets) {
+        const frac =
+          typeof b.remaining_fraction === 'number'
+            ? b.remaining_fraction
+            : typeof b.remainingFraction === 'number'
+              ? b.remainingFraction
+              : typeof b.remaining_percent === 'number'
+                ? b.remaining_percent / 100
+                : 1;
+        const clampedFrac = Math.max(0, Math.min(1, frac));
+        const usedPercent = (1 - clampedFrac) * 100;
+        const bucketLabel = b.id ? `${b.id} (${groupName})` : groupName;
+
+        quotaBuckets.push({
+          label: bucketLabel,
+          usedPercent,
+          resetText: formatResetCountdown(b.reset_time || b.resetTime),
+          tokens: typeof b.tokens === 'number' ? b.tokens : undefined,
+          costUsd: typeof b.costUsd === 'number' ? b.costUsd : undefined,
+        });
+      }
+
+      // 同時記錄群組剩餘比例供參考
+      if (buckets.length > 0) {
+        const minFrac = Math.min(
+          ...buckets.map((b: any) =>
+            typeof b.remaining_fraction === 'number'
+              ? b.remaining_fraction
+              : typeof b.remainingFraction === 'number'
+                ? b.remainingFraction
+                : 1
+          )
+        );
+        models.push({
+          model: groupName,
+          tokens: Number(group.tokens || 0),
+          remainingPercent: Math.max(0, Math.min(100, minFrac * 100)),
+        });
+      }
+    }
+  } else {
+    const rawModels: any[] =
+      data?.models || data?.quotas || data?.limits || data?.buckets || [];
+    if (Array.isArray(rawModels)) {
+      for (const m of rawModels) {
+        const remainingPct =
+          typeof m.remaining_fraction === 'number'
+            ? m.remaining_fraction * 100
+            : typeof m.remainingPercent === 'number'
+              ? m.remainingPercent
+              : typeof m.remaining === 'number'
+                ? m.remaining
+                : typeof m.percentage === 'number'
+                  ? m.percentage
+                  : undefined;
+        models.push({
+          model: String(m.model || m.name || m.id || 'unknown'),
+          tokens: Number(m.tokens || m.tokensUsed || m.usedTokens || 0),
+          remainingPercent: remainingPct,
+          resetAt: m.resetAt || m.resetTime || m.reset_time
+            ? String(m.resetAt || m.resetTime || m.reset_time)
+            : undefined,
+        });
+      }
+    }
+  }
 
   const tokensUsed =
-    typeof raw?.tokensUsed === 'number'
-      ? raw.tokensUsed
-      : typeof raw?.totalTokens === 'number'
-        ? raw.totalTokens
+    typeof data?.tokensUsed === 'number'
+      ? data.tokensUsed
+      : typeof data?.totalTokens === 'number'
+        ? data.totalTokens
         : models.reduce((sum, m) => sum + (m.tokens || 0), 0);
 
-  const percents = models
-    .map((m) => m.remainingPercent)
-    .filter((v): v is number => typeof v === 'number');
-  const avgRemaining =
-    typeof raw?.remainingQuotaPercent === 'number'
-      ? raw.remainingQuotaPercent
-      : typeof raw?.remainingPercent === 'number'
-        ? raw.remainingPercent
-        : percents.length > 0
-          ? percents.reduce((a, b) => a + b, 0) / percents.length
-          : undefined;
+  const avgUsed =
+    quotaBuckets.length > 0
+      ? quotaBuckets.reduce((s, q) => s + q.usedPercent, 0) / quotaBuckets.length
+      : undefined;
 
   return {
-    account: String(raw?.account || raw?.email || raw?.user || fallbackName),
-    plan: raw?.plan || raw?.tier ? String(raw.plan || raw.tier) : undefined,
-    remainingQuotaPercent: avgRemaining,
-    tokensUsed: tokensUsed > 0 ? tokensUsed : undefined,
-    resetAt: raw?.resetAt || raw?.resetTime ? String(raw.resetAt || raw.resetTime) : undefined,
-    models,
+    account: {
+      account: String(data?.account || data?.email || data?.user || fallbackName),
+      plan: data?.plan || data?.tier ? String(data.plan || data.tier) : undefined,
+      remainingQuotaPercent:
+        typeof avgUsed === 'number' ? Math.max(0, 100 - avgUsed) : undefined,
+      tokensUsed: tokensUsed > 0 ? tokensUsed : undefined,
+      models,
+    },
+    quotaBuckets,
   };
 }
 
@@ -132,6 +203,7 @@ async function runAgyUsageForHome(homeDir?: string): Promise<any> {
 async function fetchFromAgyCli(): Promise<GeminiUsageReport> {
   const accountsDir = process.env.GEMINI_AGY_ACCOUNTS_DIR?.trim() || '/app/agy-accounts';
   const accounts: GeminiAccountUsage[] = [];
+  const allQuotaBuckets: GeminiQuotaBucket[] = [];
 
   try {
     // 1. 若有多帳戶目錄（每個子資料夾代表一個 Google 帳戶的獨立 HOME/.gemini）
@@ -143,7 +215,12 @@ async function fetchFromAgyCli(): Promise<GeminiUsageReport> {
         const accountHome = path.join(accountsDir, dir.name);
         try {
           const raw = await runAgyUsageForHome(accountHome);
-          accounts.push(parseAgyAccountJson(raw, dir.name));
+          if (process.env.GEMINI_DEBUG === 'true') {
+            console.log(`[GeminiUsage] raw (${dir.name}):`, JSON.stringify(raw));
+          }
+          const parsed = parseAgyAccountJson(raw, dir.name);
+          accounts.push(parsed.account);
+          allQuotaBuckets.push(...parsed.quotaBuckets);
         } catch (err: any) {
           accounts.push({
             account: dir.name,
@@ -157,21 +234,29 @@ async function fetchFromAgyCli(): Promise<GeminiUsageReport> {
     // 2. 若沒有子資料夾，則查詢容器預設帳戶 (~/.gemini)
     if (accounts.length === 0) {
       const raw = await runAgyUsageForHome();
-      accounts.push(parseAgyAccountJson(raw, '預設 Google 帳戶'));
+      if (process.env.GEMINI_DEBUG === 'true') {
+        console.log('[GeminiUsage] raw (default):', JSON.stringify(raw));
+      }
+      const parsed = parseAgyAccountJson(raw, '預設 Google 帳戶');
+      accounts.push(parsed.account);
+      allQuotaBuckets.push(...parsed.quotaBuckets);
     }
 
     return normalizeUsagePayload({
       accounts,
-      quotaBuckets: accounts[0]?.models?.map((m) => ({
-        label: m.model,
-        usedPercent:
-          typeof m.remainingPercent === 'number'
-            ? Math.max(0, 100 - m.remainingPercent)
-            : 0,
-        resetText: m.resetAt || '依方案週期重設',
-        tokens: m.tokens,
-        costUsd: m.costUsd,
-      })),
+      quotaBuckets:
+        allQuotaBuckets.length > 0
+          ? allQuotaBuckets
+          : accounts[0]?.models?.map((m) => ({
+              label: m.model,
+              usedPercent:
+                typeof m.remainingPercent === 'number'
+                  ? Math.max(0, 100 - m.remainingPercent)
+                  : 0,
+              resetText: m.resetAt || '依方案週期重設',
+              tokens: m.tokens,
+              costUsd: m.costUsd,
+            })),
     }, 'agy');
   } catch (err: any) {
     return {

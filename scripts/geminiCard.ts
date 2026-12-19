@@ -85,7 +85,7 @@ export function renderGeminiDashboardPng(report: GeminiUsageReport): Buffer {
     gap +
     summaryCardH +
     (modelCardH > 0 ? gap + modelCardH : 0) +
-    36;
+    48;
 
   const canvas = createCanvas(width, totalH);
   const ctx = canvas.getContext('2d');
