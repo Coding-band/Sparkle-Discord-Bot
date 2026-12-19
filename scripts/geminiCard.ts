@@ -2,7 +2,6 @@ import { createCanvas, CanvasRenderingContext2D } from 'canvas';
 import { GeminiQuotaBucket, GeminiUsageReport } from './geminiUsage';
 
 const FONT_FAMILY = '"Noto Sans CJK TC", "Microsoft JhengHei", "PingFang TC", sans-serif';
-const USD_TO_HKD = 7.85;
 
 const THEME = {
   bg: '#0d0f14',
@@ -14,7 +13,6 @@ const THEME = {
   greenBg: '#123524',
   greenText: '#34d399',
   track: '#1f2536',
-  gridLine: '#1e2433',
 };
 
 const BUCKET_COLORS = [
@@ -51,22 +49,6 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
-function formatCompactTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-  return String(n);
-}
-
-function formatHourLabel(ts: number): string {
-  const tz = process.env.TZ || 'Asia/Taipei';
-  return new Intl.DateTimeFormat('en-GB', {
-    timeZone: tz,
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).format(new Date(ts));
-}
-
 export function renderGeminiDashboardPng(report: GeminiUsageReport): Buffer {
   const width = 900;
   const pad = 28;
@@ -83,20 +65,15 @@ export function renderGeminiDashboardPng(report: GeminiUsageReport): Buffer {
                 ? Math.max(0, 100 - report.overallRemainingPercent)
                 : 0,
             resetText: '依方案週期重設',
-            tokens: report.totalTokens,
-            costUsd: report.estimatedCostUsd,
           },
         ];
 
   const headerH = 68;
-  const quotaRowH = 54;
-  const stackedSectionH = 112;
-  const quotaCardH = 66 + quotas.length * quotaRowH + stackedSectionH;
-  const trendCardH = 235;
-  const gap = 16;
+  const quotaRowH = 56;
+  const quotaCardH = 64 + quotas.length * quotaRowH + 10;
 
   const totalH = report.ok
-    ? pad + headerH + quotaCardH + gap + trendCardH + 46
+    ? pad + headerH + quotaCardH + 44
     : pad + headerH + 200 + 30;
 
   const canvas = createCanvas(width, totalH);
@@ -156,7 +133,7 @@ export function renderGeminiDashboardPng(report: GeminiUsageReport): Buffer {
     return canvas.toBuffer('image/png');
   }
 
-  // 2. 可用額度卡片（Point-form 條列 + 累積棒形圖 + 右下方顏色圖例）
+  // 2. 可用額度明細卡片
   drawRoundedRect(ctx, pad, y, innerW, quotaCardH, 14);
   ctx.fillStyle = THEME.card;
   ctx.fill();
@@ -167,11 +144,6 @@ export function renderGeminiDashboardPng(report: GeminiUsageReport): Buffer {
   ctx.fillStyle = THEME.textPrimary;
   ctx.font = `bold 17px ${FONT_FAMILY}`;
   ctx.fillText('可用額度明細', pad + 22, y + 34);
-
-  ctx.fillStyle = THEME.textSecondary;
-  ctx.font = `13px ${FONT_FAMILY}`;
-  const hintRight = '1 USD = 7.85 HKD';
-  ctx.fillText(hintRight, width - pad - 22 - ctx.measureText(hintRight).width, y + 34);
 
   let qy = y + 66;
   quotas.forEach((q, idx) => {
@@ -196,16 +168,16 @@ export function renderGeminiDashboardPng(report: GeminiUsageReport): Buffer {
 
     // 單項進度條
     const barX = pad + 36;
-    const barY = qy + 11;
+    const barY = qy + 12;
     const barW = innerW - 58;
-    const barH = 8;
-    drawRoundedRect(ctx, barX, barY, barW, barH, 4);
+    const barH = 9;
+    drawRoundedRect(ctx, barX, barY, barW, barH, 4.5);
     ctx.fillStyle = THEME.track;
     ctx.fill();
 
     if (pct > 0) {
       const fillW = Math.max(8, (barW * pct) / 100);
-      drawRoundedRect(ctx, barX, barY, fillW, barH, 4);
+      drawRoundedRect(ctx, barX, barY, fillW, barH, 4.5);
       ctx.fillStyle = pct >= 85 ? '#ef4444' : color;
       ctx.fill();
     }
@@ -213,167 +185,7 @@ export function renderGeminiDashboardPng(report: GeminiUsageReport): Buffer {
     qy += quotaRowH;
   });
 
-  // 累積比例棒形圖（上方展示相對總額 %，右下方展示對應顏色模型）
-  const stackTitleY = qy + 8;
-  ctx.fillStyle = THEME.textSecondary;
-  ctx.font = `bold 13px ${FONT_FAMILY}`;
-  ctx.fillText('各額度使用佔比（相對總消耗）', pad + 22, stackTitleY);
-
-  const sBarX = pad + 22;
-  const sBarY = stackTitleY + 24;
-  const sBarW = innerW - 44;
-  const sBarH = 12;
-
-  drawRoundedRect(ctx, sBarX, sBarY, sBarW, sBarH, 6);
-  ctx.fillStyle = THEME.track;
-  ctx.fill();
-
-  const totalUsedSum = quotas.reduce((s, q) => s + Math.max(0, q.usedPercent), 0);
-  if (totalUsedSum > 0) {
-    let curX = sBarX;
-    quotas.forEach((q, idx) => {
-      const val = Math.max(0, q.usedPercent);
-      if (val <= 0) return;
-      const sharePct = (val / totalUsedSum) * 100;
-      const segW = (sBarW * sharePct) / 100;
-      const color = getBucketColor(q, idx);
-
-      ctx.fillStyle = color;
-      ctx.fillRect(curX, sBarY, segW, sBarH);
-
-      // 在棒形圖上方顯示相對總額的 % 數（空間足夠時顯示）
-      if (segW >= 42) {
-        ctx.fillStyle = THEME.textPrimary;
-        ctx.font = `bold 11px ${FONT_FAMILY}`;
-        const pctLabel = `${sharePct.toFixed(1)}%`;
-        const lw = ctx.measureText(pctLabel).width;
-        ctx.fillText(pctLabel, curX + (segW - lw) / 2, sBarY - 6);
-      }
-
-      curX += segW;
-    });
-  } else {
-    ctx.fillStyle = THEME.textMuted;
-    ctx.font = `11px ${FONT_FAMILY}`;
-    ctx.fillText('0.0%', sBarX, sBarY - 6);
-  }
-
-  // 卡片左下方：預計使用 Token & HK$
-  const footerLineY = sBarY + 38;
-  const hkdCost =
-    typeof report.estimatedCostUsd === 'number'
-      ? report.estimatedCostUsd * USD_TO_HKD
-      : undefined;
-
-  ctx.fillStyle = THEME.textSecondary;
-  ctx.font = `13px ${FONT_FAMILY}`;
-  if (report.totalTokens > 0 || (hkdCost !== undefined && hkdCost > 0)) {
-    const tokenText = report.totalTokens > 0 ? `${formatCompactTokens(report.totalTokens)} tokens` : '';
-    const costText = hkdCost !== undefined ? `(HK$${hkdCost.toFixed(2)})` : '';
-    ctx.fillText(`預計已使用：${[tokenText, costText].filter(Boolean).join(' ')}`, pad + 22, footerLineY);
-  } else {
-    ctx.fillText('預計已使用：暫無 Token / 費用數據（CLI 僅提供額度 %）', pad + 22, footerLineY);
-  }
-
-  // 卡片右下方：對應顏色的模型圖例
-  ctx.font = `12px ${FONT_FAMILY}`;
-  let legendRightX = width - pad - 22;
-  for (let i = quotas.length - 1; i >= 0; i--) {
-    const q = quotas[i];
-    const color = getBucketColor(q, i);
-    const label = q.label;
-    const tw = ctx.measureText(label).width;
-    const itemW = tw + 22;
-
-    if (legendRightX - itemW < pad + 320) break; // 避免與左下方文字重疊
-
-    legendRightX -= itemW;
-    ctx.fillStyle = color;
-    ctx.fillText('●', legendRightX, footerLineY);
-    ctx.fillStyle = THEME.textSecondary;
-    ctx.fillText(label, legendRightX + 14, footerLineY);
-  }
-
-  y += quotaCardH + gap;
-
-  // 3. 過去 24 小時額度使用趨勢圖
-  drawRoundedRect(ctx, pad, y, innerW, trendCardH, 14);
-  ctx.fillStyle = THEME.card;
-  ctx.fill();
-  ctx.strokeStyle = THEME.cardBorder;
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-
-  ctx.fillStyle = THEME.textPrimary;
-  ctx.font = `bold 17px ${FONT_FAMILY}`;
-  ctx.fillText('過去 24 小時額度使用趨勢', pad + 22, y + 34);
-
-  const history = report.history24h || [];
-  const chartX = pad + 56;
-  const chartY = y + 58;
-  const chartW = innerW - 84;
-  const chartH = trendCardH - 102;
-
-  // 繪製網格線 (0%, 50%, 100%)
-  ctx.strokeStyle = THEME.gridLine;
-  ctx.lineWidth = 1;
-  [0, 50, 100].forEach((val) => {
-    const gy = chartY + chartH - (chartH * val) / 100;
-    ctx.beginPath();
-    ctx.moveTo(chartX, gy);
-    ctx.lineTo(chartX + chartW, gy);
-    ctx.stroke();
-
-    ctx.fillStyle = THEME.textMuted;
-    ctx.font = `11px ${FONT_FAMILY}`;
-    const yLabel = `${val}%`;
-    ctx.fillText(yLabel, chartX - 38, gy + 4);
-  });
-
-  if (history.length >= 2) {
-    const minTs = history[0].timestamp;
-    const maxTs = Math.max(history[history.length - 1].timestamp, minTs + 60000);
-
-    const series = [
-      { key: 'gemini_5h_used' as const, label: '5h (Gemini)', color: BUCKET_COLORS[0] },
-      { key: 'gemini_weekly_used' as const, label: '週限 (Gemini)', color: BUCKET_COLORS[1] },
-      { key: 'tp_5h_used' as const, label: '5h (Claude)', color: BUCKET_COLORS[2] },
-      { key: 'tp_weekly_used' as const, label: '週限 (Claude)', color: BUCKET_COLORS[3] },
-    ];
-
-    for (const s of series) {
-      const pts = history
-        .map((h) => ({ ts: h.timestamp, val: h[s.key] }))
-        .filter((p): p is { ts: number; val: number } => typeof p.val === 'number');
-      if (pts.length < 2) continue;
-
-      ctx.strokeStyle = s.color;
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      pts.forEach((p, i) => {
-        const px = chartX + ((p.ts - minTs) / (maxTs - minTs)) * chartW;
-        const py = chartY + chartH - (Math.max(0, Math.min(100, p.val)) / 100) * chartH;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      });
-      ctx.stroke();
-    }
-
-    // X 軸起訖時間
-    ctx.fillStyle = THEME.textMuted;
-    ctx.font = `11px ${FONT_FAMILY}`;
-    ctx.fillText(formatHourLabel(minTs), chartX, chartY + chartH + 20);
-    const endLabel = formatHourLabel(maxTs);
-    ctx.fillText(endLabel, chartX + chartW - ctx.measureText(endLabel).width, chartY + chartH + 20);
-  } else {
-    ctx.fillStyle = THEME.textSecondary;
-    ctx.font = `13px ${FONT_FAMILY}`;
-    const note = '正在累積 24 小時趨勢資料中（每小時自動採樣一次）';
-    const nw = ctx.measureText(note).width;
-    ctx.fillText(note, chartX + (chartW - nw) / 2, chartY + chartH / 2 + 5);
-  }
-
-  y += trendCardH;
+  y += quotaCardH;
 
   // 底部時間戳記
   const timeStr = new Date(report.updatedAt).toLocaleString('zh-TW', {
